@@ -1,0 +1,85 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - src/**
+      - Dockerfile
+      - requirements.txt
+
+pool:
+  vmImage: 'ubuntu-22.04'
+
+variables:
+  resource_group_name: 'rg-myproject-prod'
+  acr_name: 'acrnameprod'
+  container_app_name: 'ca-name-api-prod'
+  image_repository: 'name-api'
+  tag: '$(Build.BuildId)'
+
+
+
+stages:
+  - stage: BuildAndPush
+    displayName: 'Build and Push Docker Image'
+    jobs:
+      - job: Build
+        displayName: 'SAST, Build & Push'
+        steps:
+          - script: |
+              pip install flake8 bandit
+              echo "Flake8 execution (PEP 8, Max Line 100, Complexity <= 10)..."
+              flake8 src/ --max-line-length=100 --max-complexity=10
+              echo "Bandit execution (Security check)"
+              bandit -r src/ -ll
+            displayName: 'Quality Gate: Python SAST & Linting'
+
+
+          - task: AzureCLI@2
+            displayName: 'Compile and Push via Azure Container Registry'
+            inputs:
+              azureSubscription: 'sc-azure-myproject'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                echo "Offloading Docker build to Azure ACR..."
+                az acr build --registry $(acr_name) --image $(image_repository):$(tag) --image $(image_repository):latest .
+
+          - task: AzureCLI@2
+            displayName: 'Security Gate: Docker Vulnerability Scan'
+            inputs:
+              azureSubscription: 'sc-azure-myproject'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az acr login --name $(acr_name)
+
+                curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+                echo "Scanning image $(acr_name).azurecr.io/$(image_repository):$(tag) for CRITICAL vulnerabilities..."
+                trivy image --exit-code 1 --severity CRITICAL $(acr_name).azurecr.io/$(image_repository):$(tag)
+
+  - stage:
+    displayName: 'Deploy to Azure Container Apps'
+    dependsOn: BuildAndPush
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: UpdateContainerApp
+        displayName: 'Rollout New Revision'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: 'Update Container App Image'
+                  inputs:
+                    azureSubscription: 'sc-azure-myproject'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      echo "Updating Container App $(container_app_name) to use image $(image_repository):$(tag)..."
+                      az containerapp update \
+                        --name $(container_app_name) \
+                        --resource-group $(resource_group_name) \
+                        --image $(acr_name).azurecr.io/$(image_repository):$(tag)

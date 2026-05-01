@@ -1,0 +1,105 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+pool:
+  vmImage: 'ubuntu-22.04'
+
+variables:
+  tf_working_directory: '$(System.DefaultWorkingDirectory)/terraform/environments/prod'
+  azure_services_connection: 'sc-azure-myproject'
+  tf_version: '1.8.4'
+
+stages:
+  - stage: TerraformPlan
+    displayName: 'Terraform Plan'
+    jobs:
+      - job: Plan
+        displayName: 'Format, Init and Plan'
+        steps:
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: '$(tf_version)'
+
+          - script: terraform fmt -check -recursive
+            displayName: 'Enforce Terraform Formatting'
+            workingDirectory: '$(System.DefaultWorkingDirectory)/terraform'
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Init'
+            inputs:
+              provider: 'azurerm'
+              command: 'init'
+              workingDirectory: '$(tf_working_directory)'
+              backendServiceArm: '$(azure_services_connection)'
+              backendAzureRmResourceGroupName: 'rg-myproject-prod'
+              backendAzureRmStorageAccountName: 'sttfstatemyproject'
+              backendAzureRmContainerName: 'tfstate'
+              backendAzureRmKey: 'prod.terraform.tfstate'
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Plan'
+            inputs:
+              provider: 'azurerm'
+              command: 'plan'
+              workingDirectory: '$(tf_working_directory)'
+              environmentServiceNameAzureRM: '$(azure_services_connection)'
+              commandOptions: '-out=tfplan'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Terraform Plan Artifact'
+            inputs:
+              targetPath: '$(tf_working_directory)/tfplan'
+              artifact: 'tfplan_prod'
+              publishLocation: 'pipeline'
+
+  - stage: TerraformApply
+    displayName: 'Terraform Apply'
+    dependsOn: TerraformPlan
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: Apply
+        displayName: 'Apply Infrastructure Changes'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: DownloadPipelineArtifact@2
+                  displayName: 'Download Terraform Plan'
+                  inputs:
+                    buildType: 'current'
+                    artifactName: 'tfplan_prod'
+                    targetPath: '$(tf_working_directory)'
+
+                - task: TerraformInstaller@1
+                  displayName: 'Install Terraform'
+                  inputs:
+                    terraformVersion: '$(tf_version)'
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Init'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'init'
+                    workingDirectory: '$(tf_working_directory)'
+                    backendServiceArm: '$(azure_services_connection)'
+                    backendAzureRmResourceGroupName: 'rg-myproject-prod'
+                    backendAzureRmStorageAccountName: 'sttfstatemyproject'
+                    backendAzureRmContainerName: 'tfstate'
+                    backendAzureRmKey: 'prod.terraform.tfstate'
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Apply'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'apply'
+                    workingDirectory: '$(tf_working_directory)'
+                    environmentServiceNameAzureRM: '$(azure_services_connection)'
+                    commandOptions: 'tfplan'
