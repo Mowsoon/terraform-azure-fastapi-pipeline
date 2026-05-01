@@ -1,21 +1,10 @@
-# 1. Workspace Log Analytics
-resource "azurerm_log_analytics_workspace" "main" {
-  name                = "law-${var.project_name}-prod"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  sku                 = "PerGB2018"
-  retention_in_days   = 30
-}
-
-# 2. Environment Container Apps
 resource "azurerm_container_app_environment" "main" {
   name                       = "cae-${var.project_name}-prod"
   location                   = var.location
   resource_group_name        = var.resource_group_name
-  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+  log_analytics_workspace_id = var.log_analytics_workspace_id
 }
 
-# 3. Container App
 resource "azurerm_container_app" "api" {
   name                         = "ca-${var.project_name}-api-prod"
   resource_group_name          = var.resource_group_name
@@ -27,21 +16,20 @@ resource "azurerm_container_app" "api" {
   }
 
 
-  # Link ACR to Container App with managed identity for secure image pulling
   registry {
-    server   = azurerm_container_registry.main.login_server
+    server   = var.acr_login_server
     identity = "System"
   }
 
   secret {
     name                = "external-api-key-ref"
-    key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/EXTERNAL-API-KEY"
+    key_vault_secret_id = "${var.key_vault_uri}secrets/EXTERNAL-API-KEY"
     identity            = "System"
   }
 
   secret {
     name                = "external-api-token-ref"
-    key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/EXTERNAL-API-TOKEN"
+    key_vault_secret_id = "${var.key_vault_uri}secrets/EXTERNAL-API-TOKEN"
     identity            = "System"
   }
 
