@@ -19,7 +19,6 @@ variables:
   tag: '$(Build.BuildId)'
 
 
-
 stages:
   - stage: BuildAndPush
     displayName: 'Build and Push Docker Image'
@@ -39,7 +38,7 @@ stages:
           - task: AzureCLI@2
             displayName: 'Compile and Push via Azure Container Registry'
             inputs:
-              azureSubscription: 'sc-azure-myproject'
+              azureSubscription: 'sc-az-myproject'
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               inlineScript: |
@@ -49,7 +48,7 @@ stages:
           - task: AzureCLI@2
             displayName: 'Security Gate: Docker Vulnerability Scan'
             inputs:
-              azureSubscription: 'sc-azure-myproject'
+              azureSubscription: 'sc-az-myproject'
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               inlineScript: |
@@ -74,7 +73,7 @@ stages:
                 - task: AzureCLI@2
                   displayName: 'Update Container App Image'
                   inputs:
-                    azureSubscription: 'sc-azure-myproject'
+                    azureSubscription: 'sc-az-myproject'
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     inlineScript: |
@@ -83,3 +82,30 @@ stages:
                         --name $(container_app_name) \
                         --resource-group $(resource_group_name) \
                         --image $(acr_name).azurecr.io/$(image_repository):$(tag)
+                - task: AzureCLI@2
+                  displayName: 'ACR Storage Optimization & Retention'
+                  inputs:
+                    azureSubscription: 'sc-az-myproject'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      echo "Applying retention policy: Keeping 'latest', the top 5 most recent builds, AND the currently running active image."
+
+                      ACTIVE_IMAGE=$(az containerapp show -n $(container_app_name) -g $(resource_group_name) --query "properties.template.containers[0].image" -o tsv)
+                      ACTIVE_TAG=$(echo $ACTIVE_IMAGE | awk -F: '{print $2}')
+
+                      OLD_TAGS=$(az acr repository show-tags \
+                        -n $(acr_name) \
+                        --repository $(image_repository) \
+                        --orderby time_desc \
+                        --query "[?@ != 'latest' && @ != '$ACTIVE_TAG'] | [5:]" \
+                        -o tsv)
+
+                      if [ -z "$OLD_TAGS" ]; then
+                        echo "No old tags found. Retention limit not exceeded."
+                      else
+                        for TAG in $OLD_TAGS; do
+                          echo "Deleting legacy tag: $(image_repository):$TAG"
+                          az acr repository delete -n $(acr_name) --image $(image_repository):$TAG --yes
+                        done
+                      fi
